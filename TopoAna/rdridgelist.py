@@ -70,6 +70,7 @@ __all__ = ["RidgeList", "rdridgelist", "latest_ridge_list", "F77SequentialReader
 #     'p'  -> (PSW+1,   npeaks)  transposed on return
 #     'x'  -> (2*PSW+1, npeaks)  transposed on return
 #     'w'  -> (3,       npeaks)  transposed on return
+#     'q'  -> (5,       npeaks)  transposed on return
 # A record may hold several arrays, e.g. write(31) xs,ys,MyPanel,NSWx_diag.
 # ---------------------------------------------------------------------------
 RECORDS = [
@@ -137,6 +138,49 @@ OPTIONAL_RECORDS = [
     #   sigwin_rdg : Gaussian ridge scale (km) that set the final window;
     #                0 = seed excluded (no ridge scale); window itself is NSWx_diag
     ([("sigwin_rdg", "f8", "v")], True),
+    # ++jtb Nov 22 2026: the across-crest shift the FINAL rdg_profiles implies
+    # but that the ridge_iter loop never applied -- the residual of shift A, in
+    # cells along the across-ridge profile. 0 (or +/-0.5 for odd nswx) means
+    # the window is centred on the profile's own maximum. |pshift| = nswx/2
+    # means the maximum is on the profile edge (sloping terrain, no interior
+    # peak). Move implied in cube coords: pshift*cos(anglx), -pshift*sin(anglx).
+    ([("pshift_rdg", "f8", "v")], True),
+    # Written only when ANISO_ANA_3 runs (profile_extend > 1; Nov 21 2026):
+    #   the LOWEST-FOOT wedge on the extended profile rdg_profiles_x
+    #   xwedge3_list (npeaks,3) : left foot, peak, right foot, cell OFFSETS from
+    #                             the profile centre (negative = left)
+    #   hwedge3_list (npeaks,3) : their heights (m)
+    #   feet3_info   (npeaks,5) : m3 (profile half-width), reason left, reason
+    #                             right (1 min, 2 flat, 3 end, 0 none), blocked
+    #                             left, blocked right (1 = stopped by higher terrain)
+    ([("xwedge3_list", "i4", "w"), ("hwedge3_list", "f8", "w"),
+      ("feet3_info", "i4", "q")], True),
+    # Appended by remapridge2cube after layer_profi, only with layered
+    # painting (layer_wedges; Nov 22 2026). Two separate trailing records:
+    #   ncrest_vis : visible crest cells per ridgelet -- cells where the
+    #                ridgelet still owns the surface on its own crest line
+    #                (owner == k, mxdisC >= 1). 0 = fully buried.
+    #   mxdis_eff  : largest rise at those cells above MAX(surface beneath,
+    #                own lower foot), m. This is what remapridge2tiles writes
+    #                as MXDIS; 0 when no crest cell is visible.
+    ([("ncrest_vis", "i4", "v")], True),
+    ([("mxdis_eff", "f8", "v")], True),
+    # ++jtb Nov 22 2026: the two flanks of the VISIBLE wedge, measured at
+    # paint time -- drop from the crest to the lowest still-visible pixel on
+    # each side. Both POSITIVE; mxdis_eff = max(riseq_eff, fallq_eff). Note
+    # riseq/fallq above keep the old signed convention (fallq <= 0) and come
+    # from the ANISO_ANA_2 wedge, so they are NOT comparable to these.
+    ([("riseq_eff", "f8", "v")], True),
+    ([("fallq_eff", "f8", "v")], True),
+    # ++jtb Nov 22 2026: VISIBLE wedge width from the layered painting, in cube
+    # cells (HWDTH_EFF in the tiles file is this * grid_length_scale, km).
+    # Visible footprint pixels each side of the crest, the crest column split
+    # evenly, divided by the true visible crest length
+    # ncrest_vis_paint * length_in_square(anglx). One flank buried -> about
+    # half the geometric width, by design. hwdth_eff = rise + fall.
+    ([("hwdth_eff", "f8", "v")], True),
+    ([("hwdth_eff_rise", "f8", "v")], True),
+    ([("hwdth_eff_fall", "f8", "v")], True),
 ]
 
 class F77SequentialReader:
@@ -289,7 +333,8 @@ def rdridgelist(path: str, profiles: bool = False, endian: str = "auto",
         shapes = {"v": (npeaks,),
                   "p": (PSW + 1, npeaks),
                   "x": (2 * PSW + 1, npeaks),
-                  "w": (3, npeaks)}
+                  "w": (3, npeaks),
+                  "q": (5, npeaks)}
 
         r = RidgeList(file=path, npeaks=npeaks, NSW=NSW, PSW=PSW)
 
@@ -304,6 +349,8 @@ def rdridgelist(path: str, profiles: bool = False, endian: str = "auto",
                 if optional:
                     break                       # older file without the trailing records
                 raise
+            if got != expected and optional:
+                continue                        # this optional record was not written; try the next
             if got != expected:
                 names = ", ".join(n for n, _, _ in entries)
                 raise IOError(

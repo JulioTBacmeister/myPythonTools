@@ -86,6 +86,16 @@ CUBE_FIELDS = [
     "repnt",
 ]
 
+# Written only when layered wedge painting ran (layer_wedges, Nov 21 2026).
+# A trailing record, so files without it read exactly as before.
+OPTIONAL_CUBE_FIELDS = [
+    "uniqvis",  # crest ID kept only where the ridgelet still owns its crest
+    # ++jtb Nov 23 2026: mxdis_eff painted on the crest web, same skeleton as
+    # the mxdis field (nonzero exactly where uniqid > 0), so the two can be
+    # differenced cell by cell. A ridgelet buried by wider wedges reads 0.
+    "mxdeff",
+]
+
 PEAK_RECORD = [("xs", "f8"), ("ys", "f8"), ("xspk", "f8"), ("yspk", "f8"),
                ("peaks_i", "i4"), ("peaks_j", "i4")]
 
@@ -245,7 +255,7 @@ def rdremap(path: str, fields: Sequence[str] | str = (), endian: str = "auto",
     verbose
         Print a summary.
     """
-    names = [f for f in CUBE_FIELDS if f]
+    names = [f for f in CUBE_FIELDS if f] + OPTIONAL_CUBE_FIELDS
     if fields == "all":
         want = set(names)
     else:
@@ -298,6 +308,24 @@ def rdremap(path: str, fields: Sequence[str] | str = (), endian: str = "auto",
             setattr(r, name, a)
             r.loaded.append(name)
 
+        # optional trailing fields: absent in files written before they
+        # existed, or when the option that writes them was off
+        for name in OPTIONAL_CUBE_FIELDS:
+            try:
+                got = f.peek_size()
+            except EOFError:
+                break
+            if got != ncells * 8:
+                break                       # not this field; leave it to the check below
+            if name not in want:
+                f.skip_record()
+                r.skipped.append(name)
+                continue
+            a = np.frombuffer(f.read_record(), dtype=f8, count=ncells)
+            a = a.astype(f8.newbyteorder("="), copy=True).reshape(6, ncube, ncube)
+            setattr(r, name, a)
+            r.loaded.append(name)
+
         trailing = 0
         try:
             while True:
@@ -306,8 +334,8 @@ def rdremap(path: str, fields: Sequence[str] | str = (), endian: str = "auto",
         except EOFError:
             pass
         if trailing:
-            raise IOError(f"{path}: {trailing} unexpected record(s) after 'repnt' -- "
-                          "remapridge2cube has written something new.")
+            raise IOError(f"{path}: {trailing} unexpected record(s) after the last "
+                          "known one -- remapridge2cube has written something new.")
 
     if verbose:
         gb = len(r.loaded) * ncells * 8 / 2**30

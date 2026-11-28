@@ -141,3 +141,29 @@ def refine_profile(prof, xnodes, nnode=None, hnodes=None):
         "seg_rms_before": np.array(rb), "seg_rms_after": np.array(ra),
         "nseg": nseg,
     }
+
+def node_slopes(xnodes, hnodes, nnode=None, dx=None):
+    """
+    Slope of each straight segment between neighbouring nodes.
+
+    xnodes, hnodes : node positions (cells) and heights (m)
+    nnode          : number of real nodes (drops the -1 / 0 padding in xnodes_list);
+                     None = use all
+    dx             : km per cell (3.3356). None = slope in metres per cell,
+                     otherwise metres per km.
+
+    Returns (xmidpt, slope), each one shorter than the node list:
+      xmidpt[k] = halfway between node k and node k+1 (can be a half-integer)
+      slope[k]  = (h[k+1] - h[k]) / (x[k+1] - x[k]), NaN for a zero-width segment
+    """
+    x = np.asarray(xnodes, dtype=float)
+    h = np.asarray(hnodes, dtype=float)
+    if nnode is not None:
+        x, h = x[:nnode], h[:nnode]
+    dxn = np.diff(x)
+    dh  = np.diff(h)
+    slope = np.where(dxn != 0, dh / np.where(dxn != 0, dxn, 1.0), np.nan)
+    if dx is not None:
+        slope = slope / dx
+    xmidpt = 0.5 * (x[:-1] + x[1:])
+    return xmidpt, slope
