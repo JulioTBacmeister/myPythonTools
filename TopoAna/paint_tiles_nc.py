@@ -356,7 +356,8 @@ def load_tiles_nc(path, ncube, grid_length_scale, rotate_cube=0.0,
 
 
 # ---------------------------------------------------------------------------
-MODULATIONS = ("uniform", "linear", "cosine", "exp", "ramp_downwind")
+MODULATIONS = ("uniform", "linear", "cosine", "exp", "ramp_downwind",
+               "dsw_split")
 
 
 def _modulation(kind, s, t, L, W, decay=2.0):
@@ -436,6 +437,8 @@ def tile_polygon(xc, yc, anglx_deg, L, W, shape="diamond"):
 def paint_tiles_nc(A, tg, shape="diamond", fill=np.nan, ir_range=None,
                    side="both", usrc=None, vsrc=None, calm_policy="both",
                    modulation="uniform", decay=2.0,
+                   dsw=None, dsw_mod="ramp_downwind", nodsw_mod="cosine",
+                   dsw_length_scale=None, dsw_width_scale=None,
                    min_halfwidth=0.5, length_scale=1.0, width_scale=1.0,
                    dtype=np.float32, return_owner=False, verbose=False):
     """Paint A[i, ir] onto a (6, ncube, ncube) cubed-sphere field.
@@ -475,6 +478,30 @@ def paint_tiles_nc(A, tg, shape="diamond", fill=np.nan, ir_range=None,
         non-uniform modulation the "keep the larger" conflict rule compares
         MODULATED values: a strong ridge far away no longer automatically beats
         a weaker one whose crest passes through the cell.
+        'dsw_split' is different: it picks the modulation PER RIDGE from the
+        dsw flag below, so downslope-windstorm ridges and ordinary ones can be
+        painted with different shapes in a single pass.
+    dsw : (ncol, nrdg) or (nrdg, ncol) array, required by modulation='dsw_split'
+        Per-ridge downslope-windstorm flag; anything that casts to bool. True
+        (or non-zero) ridges are painted with dsw_mod, the rest with nodsw_mod.
+        Accepts either orientation and is transposed to match A, so a mask
+        built from the GW driver output as (nrdg,ncol) can be passed straight
+        in. Sources: a DSW flag from the model, or a hydraulic criterion such
+        as REGIME == 3 from hydraulic_froude.
+    dsw_mod, nodsw_mod : str
+        Which modulation to use for flagged and unflagged ridges. Defaults
+        'ramp_downwind' and 'cosine' -- DSW ridges put their amplitude on the
+        lee slope and away from the crest, ordinary ridges peak at the crest.
+        Both must be plain modulation names, not 'dsw_split'. Set them equal
+        if you want the geometry split below WITHOUT a shape split.
+    dsw_length_scale, dsw_width_scale : float or None
+        Tile half-length and half-width multipliers for the FLAGGED ridges,
+        used only with modulation='dsw_split'. None (default) means fall back
+        to length_scale / width_scale, so the behaviour is unchanged unless you
+        set them. In other words length_scale / width_scale are the non-DSW
+        values and these are the DSW ones -- a DSW tile can be made longer and
+        wider than an ordinary one, which is usually what you want since the
+        lee jet spreads well beyond the obstacle that launched it.
     decay : float
         e-folding parameter for modulation='exp'; the scale is W/decay.
     calm_policy : {'both', 'skip'}
@@ -509,6 +536,25 @@ def paint_tiles_nc(A, tg, shape="diamond", fill=np.nan, ir_range=None,
             f"A has shape {A.shape}; tile geometry is {tg.x.shape} (ncol,nrdg). "
             "If A came from the GW driver output, it is (time,nrdg,ncol) - pass "
             "A[itime] and it will be transposed automatically.")
+
+    dswf = None
+    if modulation == "dsw_split":
+        if dsw is None:
+            raise ValueError("modulation='dsw_split' needs dsw=<per-ridge flag "
+                             "array>, e.g. (REGIME == 3) or a model DSW flag")
+        for nm_, k in (("dsw_mod", dsw_mod), ("nodsw_mod", nodsw_mod)):
+            if k == "dsw_split" or k not in MODULATIONS:
+                raise ValueError(f"{nm_}={k!r} must be a plain modulation name, "
+                                 f"one of {tuple(m for m in MODULATIONS if m != 'dsw_split')}")
+        dswf = np.asarray(dsw)
+        if dswf.shape == tg.x.shape[::-1]:
+            dswf = dswf.T
+        if dswf.shape != tg.x.shape:
+            raise ValueError(f"dsw has shape {np.shape(dsw)}; expected "
+                             f"{tg.x.shape} (ncol,nrdg) or its transpose")
+        dswf = np.nan_to_num(dswf.astype(float), nan=0.0) != 0.0
+    _dsw_ls = length_scale if dsw_length_scale is None else float(dsw_length_scale)
+    _dsw_ws = width_scale if dsw_width_scale is None else float(dsw_width_scale)
 
     ncube = tg.ncube
     nrdg_all = A.shape[1]
@@ -574,11 +620,21 @@ def paint_tiles_nc(A, tg, shape="diamond", fill=np.nan, ir_range=None,
     nrdg = A.shape[1]
     if verbose:
         print(f"painting {len(ii):,} tiles as {shape}s   ridges: {rng_txt}   side: {side}")
+        if dswf is not None:
+            nd = int(dswf[ii, rr].sum())
+            print(f"  dsw_split: {nd:,} tiles as {dsw_mod} "
+                  f"(L x{_dsw_ls:g}, W x{_dsw_ws:g}), "
+                  f"{len(ii)-nd:,} as {nodsw_mod} "
+                  f"(L x{length_scale:g}, W x{width_scale:g})")
 
     npainted = nclipped = 0
     for i_, r_ in zip(ii, rr):
-        L = max(float(tg.halflen[i_, r_]) * length_scale, 0.5)
-        W = max(float(tg.halfwid[i_, r_]) * width_scale, min_halfwidth)
+        if dswf is not None and dswf[i_, r_]:
+            ls_, ws_ = _dsw_ls, _dsw_ws          # flagged: DSW geometry
+        else:
+            ls_, ws_ = length_scale, width_scale  # everything else
+        L = max(float(tg.halflen[i_, r_]) * ls_, 0.5)
+        W = max(float(tg.halfwid[i_, r_]) * ws_, min_halfwidth)
         xc = float(tg.x[i_, r_]); yc = float(tg.y[i_, r_])
         a = np.radians(float(tg.anglx[i_, r_]))
         ip = int(tg.panel[i_, r_]) - 1
@@ -608,6 +664,9 @@ def paint_tiles_nc(A, tg, shape="diamond", fill=np.nan, ir_range=None,
             vals = val * np.asarray(modulation(s, t, L, W), dtype=float)
         elif modulation == "uniform":
             vals = val
+        elif modulation == "dsw_split":
+            kind = dsw_mod if dswf[i_, r_] else nodsw_mod
+            vals = val * _modulation(kind, s, t, L, W, decay)
         else:
             vals = val * _modulation(modulation, s, t, L, W, decay)
 
