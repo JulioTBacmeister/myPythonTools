@@ -71,6 +71,13 @@ __all__ = ["RidgeList", "rdridgelist", "latest_ridge_list", "F77SequentialReader
 #     'x'  -> (2*PSW+1, npeaks)  transposed on return
 #     'w'  -> (3,       npeaks)  transposed on return
 #     'q'  -> (5,       npeaks)  transposed on return
+#     'n'  -> node list: (PSW+1, npeaks) in files written before Dec 21 2026,
+#             (2*PSW+1, npeaks) after, when the list carries ANISO_ANA_3's
+#             refined nodes. Resolved from the record length, so this module
+#             reads both. NOTE the node POSITIONS also changed meaning then:
+#             ridgescales' 1..nswx+1 basis before, CELL OFFSETS FROM CENTRE
+#             after (same convention as xwedge3_list). Check the array width
+#             (r.xnodes_list.shape[1]) to tell which you have.
 # A record may hold several arrays, e.g. write(31) xs,ys,MyPanel,NSWx_diag.
 # ---------------------------------------------------------------------------
 RECORDS = [
@@ -108,14 +115,14 @@ RECORDS = [
     ([("mxds2", "f8", "v")], True),
     ([("rdg_profiles", "f8", "p")], True),
     ([("crst_profiles", "f8", "p")], True),
-    ([("crst_silhous", "f8", "p")], False),
+    ([("crst_silhous", "f8", "p")], True),
     ([("isoht", "f8", "v")], True),
     ([("isowd", "f8", "v")], True),
     ([("isobs", "f8", "v")], True),
     ([("RefFac", "f8", "v")], True),
     ([("rdg_profiles_x", "f8", "x")], True),
-    ([("xnodes_list", "i4", "p")], True),
-    ([("hnodes_list", "f8", "p")], True),
+    ([("xnodes_list", "i4", "n")], True),
+    ([("hnodes_list", "f8", "n")], True),
     ([("dcenter_list", "i4", "v")], True),
     ([("xwedge_list", "i4", "w"), ("hwedge_list", "f8", "w")], True),
     ([("nnodes_list", "i4", "v")], True),
@@ -181,6 +188,11 @@ OPTIONAL_RECORDS = [
     ([("hwdth_eff", "f8", "v")], True),
     ([("hwdth_eff_rise", "f8", "v")], True),
     ([("hwdth_eff_fall", "f8", "v")], True),
+    # ++jtb Dec 21 2026: crest cells WON in the competition, before the layered
+    # painting buries any of them. ncrest_vis == 0 with ncrest_won > 0 means
+    # "won cells but buried"; ncrest_won == 0 means "lost the competition".
+    # Written last, so files from before Dec 21 2026 simply stop short here.
+    ([("ncrest_won", "i4", "v")], True),
 ]
 
 class F77SequentialReader:
@@ -341,14 +353,27 @@ def rdridgelist(path: str, profiles: bool = False, endian: str = "auto",
         for entries, default, optional in ([(e, d, False) for e, d in RECORDS] +
                                            [(e, d, True) for e, d in OPTIONAL_RECORDS]):
             want = default or profiles
-            expected = sum(int(np.prod(shapes[sk])) * np.dtype(dt).itemsize
-                           for _, dt, sk in entries)
             try:
                 got = f.peek_size()
             except EOFError:
                 if optional:
                     break                       # older file without the trailing records
                 raise
+            # 'n' records changed width on Dec 21 2026; pick whichever matches.
+            if any(sk == "n" for _, _, sk in entries):
+                entries = [(nm, dt, sk) for nm, dt, sk in entries]
+                for cand in ("p", "x"):
+                    trial = sum(int(np.prod(shapes[cand])) * np.dtype(dt).itemsize
+                                for _, dt, sk in entries)
+                    if trial == got:
+                        entries = [(nm, dt, cand if sk == "n" else sk)
+                                   for nm, dt, sk in entries]
+                        break
+                else:
+                    entries = [(nm, dt, "p" if sk == "n" else sk)
+                               for nm, dt, sk in entries]
+            expected = sum(int(np.prod(shapes[sk])) * np.dtype(dt).itemsize
+                           for _, dt, sk in entries)
             if got != expected and optional:
                 continue                        # this optional record was not written; try the next
             if got != expected:
