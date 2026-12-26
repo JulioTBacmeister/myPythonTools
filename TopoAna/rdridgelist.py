@@ -71,6 +71,10 @@ __all__ = ["RidgeList", "rdridgelist", "latest_ridge_list", "F77SequentialReader
 #     'x'  -> (2*PSW+1, npeaks)  transposed on return
 #     'w'  -> (3,       npeaks)  transposed on return
 #     'q'  -> (5,       npeaks)  transposed on return
+#     'h'  -> per-pass trajectory: (niter, npeaks), transposed on return, so
+#             r.xspk_hist[ipk, pass]. niter is NOT in the header, so it is
+#             inferred from the record length. Written only when ridge_iter>1.
+#             Passes a ridgelet never reached hold -9999.
 #     'n'  -> node list: (PSW+1, npeaks) in files written before Dec 21 2026,
 #             (2*PSW+1, npeaks) after, when the list carries ANISO_ANA_3's
 #             refined nodes. Resolved from the record length, so this module
@@ -170,6 +174,14 @@ OPTIONAL_RECORDS = [
     #   mxdis_eff  : largest rise at those cells above MAX(surface beneath,
     #                own lower foot), m. This is what remapridge2tiles writes
     #                as MXDIS; 0 when no crest cell is visible.
+    # ++jtb Dec 22 2026: per-pass trajectories, written in find_ridges right
+    # after the wedge3 record and BEFORE the post-painting appends below.
+    ([("xspk_hist",  "f8", "h")], True),
+    ([("yspk_hist",  "f8", "h")], True),
+    ([("anglx_hist", "f8", "h")], True),
+    ([("nswx_hist",  "i4", "h")], True),
+    ([("mxdis_hist", "f8", "h")], True),
+    ([("anglx_range", "f8", "v")], True),
     ([("ncrest_vis", "i4", "v")], True),
     ([("mxdis_eff", "f8", "v")], True),
     # ++jtb Nov 22 2026: the two flanks of the VISIBLE wedge, measured at
@@ -359,6 +371,17 @@ def rdridgelist(path: str, profiles: bool = False, endian: str = "auto",
                 if optional:
                     break                       # older file without the trailing records
                 raise
+            # 'h' records carry a runtime first dimension (ridge_iter); infer it.
+            if any(sk == "h" for _, _, sk in entries):
+                nm, dt, _ = entries[0]
+                per = npeaks * np.dtype(dt).itemsize
+                # niter >= 2: the Fortran writes these only when ridge_iter > 1,
+                # so a plain (npeaks,) f8 array -- mxdis_eff, say -- must NOT
+                # be mistaken for an 'h' record with niter == 1.
+                if per > 0 and got % per == 0 and got // per >= 2:
+                    shapes["h"] = (got // per, npeaks)
+                else:
+                    continue                    # not this record; skip it
             # 'n' records changed width on Dec 21 2026; pick whichever matches.
             if any(sk == "n" for _, _, sk in entries):
                 entries = [(nm, dt, sk) for nm, dt, sk in entries]
