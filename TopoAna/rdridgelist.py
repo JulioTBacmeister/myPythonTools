@@ -182,6 +182,19 @@ OPTIONAL_RECORDS = [
     ([("nswx_hist",  "i4", "h")], True),
     ([("mxdis_hist", "f8", "h")], True),
     ([("anglx_range", "f8", "v")], True),
+    # ++jtb Dec 31 2026: --invscale_window diagnostics. sigwin_hist is the
+    # scale (km) behind each pass's window; NSWx_a3 is the window ANISO_ANA_3
+    # actually used, which differs from NSWx_diag when the flag is on.
+    ([("sigwin_hist", "f8", "h")], True),
+    # ++jtb Dec 30 2026: inverse-scale diagnostic, invscale_ref/gauss_scale_km
+    # rotated to anglx and Y-averaged like rdg_profiles. LAST record, written
+    # only when the Gaussian scale analysis ran, so older files simply end
+    # before it. 1.0 means "largest scale, or none found".
+    ([("invscale_profiles", "f8", "p")], True),
+    # NSWx_a3 follows invscale_profiles and is written whenever
+    # --invscale_window is on, regardless of ridge_iter. f8 (not i4) so it
+    # cannot be confused with ncrest_vis in files that lack it.
+    ([("NSWx_a3", "f8", "v")], True),
     ([("ncrest_vis", "i4", "v")], True),
     ([("mxdis_eff", "f8", "v")], True),
     # ++jtb Nov 22 2026: the two flanks of the VISIBLE wedge, measured at
@@ -378,7 +391,11 @@ def rdridgelist(path: str, profiles: bool = False, endian: str = "auto",
                 # niter >= 2: the Fortran writes these only when ridge_iter > 1,
                 # so a plain (npeaks,) f8 array -- mxdis_eff, say -- must NOT
                 # be mistaken for an 'h' record with niter == 1.
-                if per > 0 and got % per == 0 and got // per >= 2:
+                # ++jtb Dec 31 2026: ... and a 'p' record (PSW+1, npeaks) must
+                # not be either -- invscale_profiles is exactly that shape and
+                # would otherwise be eaten as an 'h' with niter = PSW+1.
+                if (per > 0 and got % per == 0 and got // per >= 2
+                        and got // per != shapes["p"][0]):
                     shapes["h"] = (got // per, npeaks)
                 else:
                     continue                    # not this record; skip it
