@@ -220,6 +220,22 @@ OPTIONAL_RECORDS = [
     ([("ncrest_won", "i4", "v")], True),
 ]
 
+# ++jtb Jan 2 2027: THE HISTORY BLOCK IS ALL-OR-NOTHING.
+#
+# find_ridges writes these seven records inside a single
+#     if ( ridge_iter > 1 ) then ... end if
+# so they are either all present or all absent. Matching them individually by
+# size has now gone wrong twice: a record of the right byte count that belongs
+# to something else gets swallowed, and every later record shifts by one. The
+# symptom is subtle -- the read succeeds and returns plausible arrays under the
+# wrong names.
+#
+# So the group is matched as a unit: if its FIRST member does not match, the
+# rest are skipped without even peeking. Order must match the Fortran.
+HIST_GROUP = ("xspk_hist", "yspk_hist", "anglx_hist", "nswx_hist",
+              "mxdis_hist", "anglx_range", "sigwin_hist")
+
+
 class F77SequentialReader:
     """Fortran ``form="UNFORMATTED"`` sequential reader with byte-order sniffing.
 
@@ -375,9 +391,14 @@ def rdridgelist(path: str, profiles: bool = False, endian: str = "auto",
 
         r = RidgeList(file=path, npeaks=npeaks, NSW=NSW, PSW=PSW)
 
+        hist_ok = None          # None until the group's first member is tried
         for entries, default, optional in ([(e, d, False) for e, d in RECORDS] +
                                            [(e, d, True) for e, d in OPTIONAL_RECORDS]):
             want = default or profiles
+            _nm0 = entries[0][0]
+            # the history block is written as a unit; treat it as one
+            if _nm0 in HIST_GROUP and _nm0 != HIST_GROUP[0] and not hist_ok:
+                continue
             try:
                 got = f.peek_size()
             except EOFError:
@@ -391,13 +412,24 @@ def rdridgelist(path: str, profiles: bool = False, endian: str = "auto",
                 # niter >= 2: the Fortran writes these only when ridge_iter > 1,
                 # so a plain (npeaks,) f8 array -- mxdis_eff, say -- must NOT
                 # be mistaken for an 'h' record with niter == 1.
-                # ++jtb Dec 31 2026: ... and a 'p' record (PSW+1, npeaks) must
-                # not be either -- invscale_profiles is exactly that shape and
-                # would otherwise be eaten as an 'h' with niter = PSW+1.
+                # ++jtb Jan 2 2027: ... and a 'p' or 'x' record must not be
+                # mistaken for one either. Compare BYTES, not counts: the
+                # earlier count-based guard compared got//per against the 'p'
+                # width, which works only when the dtypes match. nswx_hist is
+                # i4 while invscale_profiles is f8, so the same byte count
+                # reads as niter = 2*(PSW+1) and sailed past the guard --
+                # nswx_hist swallowed invscale_profiles and every later
+                # record shifted by one.
+                _pb = int(np.prod(shapes["p"])) * 8
+                _xb = int(np.prod(shapes["x"])) * 8
                 if (per > 0 and got % per == 0 and got // per >= 2
-                        and got // per != shapes["p"][0]):
+                        and got not in (_pb, _xb)):
                     shapes["h"] = (got // per, npeaks)
+                    if _nm0 == HIST_GROUP[0]:
+                        hist_ok = True
                 else:
+                    if _nm0 == HIST_GROUP[0]:
+                        hist_ok = False         # -> the whole block is absent
                     continue                    # not this record; skip it
             # 'n' records changed width on Dec 21 2026; pick whichever matches.
             if any(sk == "n" for _, _, sk in entries):
